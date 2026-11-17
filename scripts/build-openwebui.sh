@@ -15,6 +15,22 @@ WHEEL_OUT="$DIST_DIR/wheel"
 ASSETS="$VENDOR_DIR/ow-assets"
 EMBED_MODEL="${RAG_EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}"
 
+# A SIGKILLed child leaves no message of its own: the CI runner's OOM killer surfaces as
+# `line 26: 73167 Killed` plus ninja's `[code=137]`, which reads like a crash. Report the
+# failing command and the cgroup ceiling beside it, so the next occurrence is attributable
+# (job 8814, 2026-11-17: vite killed mid-`rendering chunks` at the 18 GiB limit).
+on_err() {
+  local rc=$?
+  printf '[open-webui] failed (rc=%s) at: %s\n' "$rc" "${BASH_COMMAND:-?}" >&2
+  if [ -r /sys/fs/cgroup/memory.current ] && [ -r /sys/fs/cgroup/memory.max ]; then
+    printf '[open-webui] cgroup memory.current=%s memory.max=%s bytes\n' \
+      "$(cat /sys/fs/cgroup/memory.current)" \
+      "$(cat /sys/fs/cgroup/memory.max)" >&2
+  fi
+  return "$rc"
+}
+trap on_err ERR
+
 [ -d "$SRC" ] || die "open-webui source missing — run scripts/download-openwebui.sh first"
 need node; need npm; need uv
 

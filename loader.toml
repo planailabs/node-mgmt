@@ -54,8 +54,18 @@ pointer = "/version"
 # code 137`, job 8708 — the same derivation also died in jobs 8136 and 8587 while
 # 134 GiB of disk was still free). Serialise the disk-image packers: one VM at a
 # time leaves memory for the mksquashfs packers, cargo builds and npm.
+#
+# `heavy` is the same bound for the multi-GiB *leaf* steps: the open-webui wheel
+# (`npm ci` of 1131 packages, then vite building 1598 svelte modules) and each
+# portable-runtime install (`uv pip install` of ~213 wheels into a 3 GiB tree).
+# Job 8814 (pipeline 3532) died `build-openwebui.sh: line 26: 73167 Killed` —
+# SIGKILL mid-`rendering chunks` with `memory.current` pinned at the 18 GiB
+# ceiling — while `runtime-linux-x64` and the packers were in flight beside it.
+# One at a time, like the dmgs: these steps are re-run every nightly pipeline, so
+# the bound costs wall time, never artifact content.
 [pools]
-dmg = 1
+dmg   = 1
+heavy = 1
 
 # ── drive/bundle layout (consumed by the generalized bundle.sh + make-usb-image.sh) ──
 [layout]
@@ -144,6 +154,7 @@ name = "wheel"
 cmd  = "./scripts/build-openwebui.sh"
 deps = ["download"]
 desc = "openwebui wheel"
+pool = "heavy"
 [[step]]
 name = "app"
 cmd  = "(cd app && npm ci)"
@@ -160,6 +171,7 @@ per  = "target"
 cmd  = "./scripts/make-runtime.sh {target}"
 deps = ["download"]
 desc = "runtime {target}"
+pool = "heavy"
 [[step]]
 name = "models"
 cmd  = "./scripts/seed-models.sh"
