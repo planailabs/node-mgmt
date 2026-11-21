@@ -34,6 +34,14 @@ trap on_err ERR
 [ -d "$SRC" ] || die "open-webui source missing — run scripts/download-openwebui.sh first"
 need node; need npm; need uv
 
+# onnxruntime-node's postinstall downloads the CUDA EP binaries from the
+# microsoft/onnxruntime GitHub release on linux/x64 (only the CPU libs are in the
+# npm tarball). The wheel built here is platform-agnostic (py3-none-any) and the
+# kiosk is CPU-only — native deps are resolved per-platform in make-runtime.sh —
+# so the download buys nothing and adds a hard external dependency to the build:
+# job 8869 (2026-11-17) failed at this exact step with a GitHub 404. Skip it.
+export ONNXRUNTIME_NODE_INSTALL_CUDA=skip
+
 # 1. Frontend build (pyodide:fetch + vite build). Output is force-included into
 #    open_webui/frontend by the hatch build backend (see pyproject force-include).
 log "open-webui: npm ci"

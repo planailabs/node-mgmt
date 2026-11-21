@@ -30,6 +30,14 @@ if "$REPO_ROOT"/scripts/test-ci-heartbeat.sh > /tmp/ci-heartbeat-test.log 2>&1; 
 else
   bad "ci-heartbeat wrapper"; cat /tmp/ci-heartbeat-test.log
 fi
+# The wheel job's `npm ci` must not download onnxruntime CUDA EP binaries: the
+# wheel is CPU-only and platform-agnostic, and upstream's release 404 took the
+# whole update-tarball job down.
+if "$REPO_ROOT"/scripts/test-build-openwebui.sh > /tmp/ow-npm-test.log 2>&1; then
+  ok "build-openwebui npm ci (no CUDA download)"
+else
+  bad "build-openwebui npm ci"; cat /tmp/ow-npm-test.log
+fi
 for j in "$APP"/main/*.js; do
   node -c "$j" 2>/dev/null && ok "node -c $(basename "$j")" || bad "node -c $(basename "$j")"
 done
