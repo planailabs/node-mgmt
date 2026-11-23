@@ -18,6 +18,12 @@
 # interval, so the trace keeps moving and the next failure is attributable to a
 # node and an elapsed time instead of a wall of silence.
 #
+# Each line carries: elapsed, completed-node count + newest stamp, how long that
+# stamp has not moved (`idle`), the container's RSS leaders, cgroup memory and
+# free disk. A killed job (job 9008: SIGTERM 51 minutes into a single buffered
+# edge) then names both the node class that was running and how long it had been
+# running, instead of only the last thing that *finished*.
+#
 # Usage: scripts/ci-heartbeat.sh [--interval SECONDS] [--watch DIR] -- CMD [ARG...]
 #
 #   --interval  seconds between status lines (default 60)
@@ -50,6 +56,13 @@ elapsed() {
   printf '%dm%02ds' $(( s / 60 )) $(( s % 60 ))
 }
 
+# Seconds -> 12m34s, for ages that are not relative to $started (stamp idleness).
+hms() {
+  local s=${1:-0}
+  [ "$s" -ge 0 ] || s=0
+  printf '%dm%02ds' $(( s / 60 )) $(( s % 60 ))
+}
+
 # Memory view for the container ceiling (cgroup v2, then v1); the CI runner is a
 # cgroup with no swap, so `memory.current/max` is the number that killed the
 # earlier packers. Falls back to nothing on hosts without either file.
@@ -74,14 +87,48 @@ memory() {
 
 # Progress = completed nodes. Ninja renames the stamp in only when the edge
 # succeeded, so the count and the newest name are the real "what finished last".
+#
+# `idle` is the age of that newest stamp. A single edge can legitimately hold the
+# build for tens of minutes (the serialised mac dmg packers, open-webui's npm
+# build) and ninja buffers its output until it ends, so idle - not the absence of
+# trace lines - is what separates "slow node" from "wedged".
+p_count=0
+p_newest=""
+p_progress_at=0
 progress() {
   [ -d "$watch" ] || return 0
-  local count newest
+  local count newest now
   count=$(find "$watch" -maxdepth 1 -name '*.stamp' 2>/dev/null | wc -l)
   newest=$(ls -t "$watch"/*.stamp 2>/dev/null | head -1 || true)
-  [ -n "${newest:-}" ] || { printf ' nodes=%d' "$count"; return 0; }
+  [ -n "${newest:-}" ] || newest=""
   newest=${newest##*/}
-  printf ' nodes=%d last=%s' "$count" "${newest%.stamp}"
+  newest=${newest%.stamp}
+  now=$(date +%s)
+  # Start the idle clock on the first tick: with no stamp at all, idle measures
+  # "nothing has completed since the wrapper started", not the unix epoch.
+  [ "${p_progress_at:-0}" -gt 0 ] || p_progress_at=$now
+  if [ "$count" != "$p_count" ] || [ "$newest" != "$p_newest" ]; then
+    p_count=$count
+    p_newest=$newest
+    p_progress_at=$now
+  fi
+  printf ' nodes=%d' "$p_count"
+  [ -n "$p_newest" ] && printf ' last=%s' "$p_newest"
+  printf ' idle=%s' "$(hms $(( now - ${p_progress_at:-$now} )))"
+}
+
+# Name the memory leaders in the container. Job 9008 (2026-11-23) was killed by
+# SIGTERM 51 minutes after the last completed node with nothing in the trace to
+# attribute the window: ninja had one edge in flight and buffers its output.
+# An RSS leader names the edge class - `node` = the open-webui wheel, `rustc`/
+# `cargo` = a cross leg, `mksquashfs`/`qemu` = a packer, `qemu-system` = a dmg VM.
+procs() {
+  local out=""
+  out=$(ps -eo rss=,comm= --sort=-rss 2>/dev/null | awk 'NR<=3 && $1+0 >= 32768 { printf " %s=%dMiB", $2, $1/1024 }') || out=""
+  if [ -z "$out" ]; then
+    out=$(ps -eo rss=,comm= 2>/dev/null | sort -rn | awk 'NR<=3 && $1+0 >= 32768 { printf " %s=%dMiB", $2, $1/1024 }') || out=""
+  fi
+  printf '%s' "$out"
 }
 
 disk() {
@@ -94,6 +141,7 @@ disk() {
 tick() {
   printf '[heartbeat] elapsed=%s' "$(elapsed)"
   progress
+  procs
   memory
   disk
   printf '\n'

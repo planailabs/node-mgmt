@@ -69,5 +69,59 @@ else
   bad "SIGTERM: rc=$term_rc marker=$([ -e "$marker" ] && echo present || echo absent)"
 fi
 
+# Diagnostics for a job killed mid-edge (job 9008, 2026-11-23): ninja buffers the
+# in-flight edge's output, so the trace named only the last completed node while a
+# single unknown edge ran for 51 minutes. Every tick must also carry how long the
+# newest stamp has been idle and the container's RSS leaders, so the next kill is
+# attributable. `ps`/`df` are stubbed for a deterministic table.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' ' 921600 node' ' 409600 rustc' '   2048 bash'
+STUB
+cat > "$tmp/bin/df" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' \
+  'Filesystem     1024-blocks      Used Available Capacity Mounted on' \
+  '/dev/nvme0n1p2 1953260672 1600000000 353260672      82% /'
+STUB
+chmod +x "$tmp/bin/ps" "$tmp/bin/df"
+
+out=$(PATH="$tmp/bin:$PATH" "$HB" --interval 1 --watch "$tmp/stamps" -- bash -c 'sleep 3')
+if printf '%s\n' "$out" | grep -q 'idle=0m0'; then
+  ok "reports idle age of the newest stamp"
+else
+  bad "missing idle field: $(printf '%s\n' "$out" | grep -m2 'elapsed' | tr '\n' ' ')"
+fi
+if printf '%s\n' "$out" | grep -q 'node=900MiB rustc=400MiB'; then
+  ok "reports the top RSS processes"
+else
+  bad "missing RSS leaders: $(printf '%s\n' "$out" | grep -m1 'node=' || echo none)"
+fi
+if printf '%s\n' "$out" | grep -q 'disk_free=336GiB'; then
+  ok "still reports free disk"
+else
+  bad "missing disk field: $(printf '%s\n' "$out" | grep -m1 'disk_free' || echo none)"
+fi
+
+# Idle must grow while nothing completes — that is the "slow node vs wedged" signal.
+out=$(PATH="$tmp/bin:$PATH" "$HB" --interval 1 --watch "$tmp/stamps" -- bash -c 'sleep 4')
+if printf '%s\n' "$out" | grep -qE 'idle=0m01s' && printf '%s\n' "$out" | grep -qE 'idle=0m02s'; then
+  ok "idle grows while no node completes"
+else
+  bad "idle never grew: $(printf '%s\n' "$out" | grep -m3 'idle=' | tr '\n' ' ')"
+fi
+
+# With a watch dir but no stamps at all, idle must count from the wrapper start,
+# not from the unix epoch (a 1.7e9-second "idle" would be noise, not a signal).
+mkdir -p "$tmp/empty-watch"
+out=$(PATH="$tmp/bin:$PATH" "$HB" --interval 1 --watch "$tmp/empty-watch" -- bash -c 'sleep 2')
+if printf '%s\n' "$out" | grep -q 'nodes=0 idle=0m0' && \
+   ! printf '%s\n' "$out" | grep -qE 'idle=[0-9]{6,}m'; then
+  ok "no stamps: idle counts from the wrapper start"
+else
+  bad "no stamps: bogus idle: $(printf '%s\n' "$out" | grep -m2 'idle=' | tr '\n' ' ')"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

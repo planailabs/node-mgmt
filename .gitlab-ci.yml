@@ -99,8 +99,11 @@ update-tarball:
     # longer than GitLab's 30-minute no-update window. Job 8750 (pipeline 3508)
     # was dropped as `no_updates_running` at 04:15:08 with its last trace line at
     # 01:28:02 (`runtime linux-x64`, node 18/43) and the whole 8h cap unused.
-    # The wrapper prints elapsed/node-count/newest-stamp/memory/disk every 60s,
-    # so the trace keeps moving and the next failure names a node and a duration.
+    # The wrapper prints elapsed/node-count/newest-stamp/idle/RSS-leaders/memory/
+    # disk every 60s, so the trace keeps moving and the next failure names a
+    # node, a duration, and (via the RSS leader) which edge was still running —
+    # job 9008 (2026-11-23) was SIGTERMed 51 minutes after the last completed node
+    # with nothing in the trace about the edge that had been in flight.
     - bash scripts/ci-heartbeat.sh --interval 60 --watch dist/.ninja -- nix develop -c make bundles
     - df -h / /builds /nix 2>/dev/null || df -h || true
     - du -sh dist dist/components 2>/dev/null || true
