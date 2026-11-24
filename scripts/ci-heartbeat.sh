@@ -19,10 +19,12 @@
 # node and an elapsed time instead of a wall of silence.
 #
 # Each line carries: elapsed, completed-node count + newest stamp, how long that
-# stamp has not moved (`idle`), the container's RSS leaders, cgroup memory and
-# free disk. A killed job (job 9008: SIGTERM 51 minutes into a single buffered
-# edge) then names both the node class that was running and how long it had been
-# running, instead of only the last thing that *finished*.
+# stamp has not moved (`idle`), the container's RSS leaders, the summed RSS of
+# every build process, cgroup memory (total plus the anon/file/shmem/slab
+# breakdown, so a ceiling held by page cache is distinguishable from one held by
+# process memory) and free disk. A killed job (job 9008: SIGTERM 51 minutes into
+# a single buffered edge) then names both the node class that was running and how
+# long it had been running, instead of only the last thing that *finished*.
 #
 # Usage: scripts/ci-heartbeat.sh [--interval SECONDS] [--watch DIR] -- CMD [ARG...]
 #
@@ -66,6 +68,17 @@ hms() {
 # Memory view for the container ceiling (cgroup v2, then v1); the CI runner is a
 # cgroup with no swap, so `memory.current/max` is the number that killed the
 # earlier packers. Falls back to nothing on hosts without either file.
+#
+# `memory.current` alone does not say *what* filled the ceiling, and that gap cost
+# a run: job 9052 (2026-11-24) pinned at `mem=18431/18432MiB` for 34 minutes
+# before the open-webui `npm run build` was SIGKILLed, while the RSS leaders were
+# only rustc/node/nix at ~1 GiB each - i.e. the total was dominated by something
+# the top-3 could not name (page cache from npm's ~30 GiB of writes, or many
+# unlisted compilers). So print the cgroup v2 breakdown beside the total:
+# `anon` = process memory (unreclaimable, ~the RSS sum), `file` = reclaimable
+# page cache, `shmem` = tmpfs/shmem (anonymously backed, NOT reclaimable
+# without swap). A ceiling held by `file` is being reclaimed on demand; one held
+# by `anon`/`shmem` is what OOM-kills the next allocator.
 memory() {
   local cur max
   if [ -r /sys/fs/cgroup/memory.current ] && [ -r /sys/fs/cgroup/memory.max ]; then
@@ -82,6 +95,10 @@ memory() {
     printf ' mem=%d/%dMiB' $(( cur / 1048576 )) $(( max / 1048576 ))
   else
     printf ' mem=%dMiB' $(( cur / 1048576 ))
+  fi
+  if [ -r /sys/fs/cgroup/memory.stat ]; then
+    awk '$1=="anon" || $1=="file" || $1=="shmem" || $1=="slab" {
+           printf " %s=%dMiB", $1, $2 / 1048576 }' /sys/fs/cgroup/memory.stat 2>/dev/null || true
   fi
 }
 
@@ -131,6 +148,19 @@ procs() {
   printf '%s' "$out"
 }
 
+# How much of the container's memory the *build* processes hold in total. The
+# three RSS leaders above are a sample, not a sum: job 9052 showed three ~1 GiB
+# leaders against an 18 GiB ceiling, which could not distinguish "a hundred
+# small compilers" from "page cache". Sum every process that belongs to an edge
+# (`rustc`/`cargo`/`node`/`nix`/packers/VM) so the next trace can be read
+# against `anon=` instead of being inferred.
+procs_total() {
+  ps -eo rss=,comm= 2>/dev/null | awk '
+    $2 ~ /^(rustc|cargo|node|nix|nix-daemon|mksquashfs|ld|ld\.lld|cc1plus|qemu-system.*|python3?|uv)$/ {
+      n++; s += $1 }
+    END { if (n) printf " build_procs=%d build_rss=%dMiB", n, s / 1024 }' || true
+}
+
 disk() {
   local free
   free=$(df -Pk . 2>/dev/null | awk 'NR==2 { print int($4 / 1048576) }' || true)
@@ -142,6 +172,7 @@ tick() {
   printf '[heartbeat] elapsed=%s' "$(elapsed)"
   progress
   procs
+  procs_total
   memory
   disk
   printf '\n'

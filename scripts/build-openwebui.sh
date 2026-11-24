@@ -27,6 +27,16 @@ on_err() {
       "$(cat /sys/fs/cgroup/memory.current)" \
       "$(cat /sys/fs/cgroup/memory.max)" >&2
   fi
+  # memory.current is a total: it cannot say whether this step was killed by its
+  # own heap or by neighbours holding the container. Job 9052 (2026-11-24) died
+  # here with the cgroup pinned at 18431/18432MiB by page cache and unlisted
+  # compilers, so name the split (`anon` = processes, `file` = reclaimable
+  # cache, `shmem` = tmpfs, not reclaimable without swap) next to the total.
+  if [ -r /sys/fs/cgroup/memory.stat ]; then
+    awk '$1=="anon" || $1=="file" || $1=="shmem" || $1=="slab" {
+           printf "[open-webui] cgroup %s=%dMiB\n", $1, $2 / 1048576 }' \
+      /sys/fs/cgroup/memory.stat >&2 2>/dev/null || true
+  fi
   return "$rc"
 }
 trap on_err ERR
